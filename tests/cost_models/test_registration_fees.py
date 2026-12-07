@@ -126,13 +126,37 @@ def test_validate_accepts_good_table(fees_df):
         (lambda df: df.assign(source_url=df.source_url.where(df.index != 3, "")), "source_url is required"),
         (lambda df: df.assign(powertrain=df.powertrain.where(df.index != 0, "BEV")), "base fees must use powertrain 'ALL'"),
         (lambda df: df.assign(powertrain=df.powertrain.where(df.index != 3, "EV")), "powertrain must be one of"),
-        (lambda df: df.assign(fee_dol_per_yr=df.fee_dol_per_yr.where(df.index != 3, -1.0)), "non-negative"),
+        (lambda df: df.assign(fee_dol_per_yr=df.fee_dol_per_yr.where(df.index != 0, -1.0)), "base fees must be non-negative"),
+        (lambda df: df.assign(fee_dol_per_yr=df.fee_dol_per_yr.where(df.index != 3, None)), "fee_dol_per_yr is required"),
+        (lambda df: df.assign(fee_dol_per_yr=df.fee_dol_per_yr.where(df.index != 4, -250.0)), "FCEV base fee plus surcharge is negative at 8501 lb"),
         (lambda df: df.assign(min_gvwr_lb=df.min_gvwr_lb.where(df.index != 5, 20000)), "FCEV surcharge brackets overlap"),
     ],
 )
 def test_validate_reports_problems(fees_df, change, message):
     with pytest.raises(ValueError, match=message):
         validate_registration_fees(change(fees_df))
+
+
+def test_negative_surcharge_is_a_credit(fees_df):
+    # A state that charges heavy BEVs less than the base fee.
+    fees_df = fees_df.assign(
+        fee_dol_per_yr=fees_df.fee_dol_per_yr.where(fees_df.index != 3, -1500.0),
+        max_gvwr_lb=fees_df.max_gvwr_lb.where(fees_df.index != 3, 80000),
+    )
+    fees_df.loc[3, "min_gvwr_lb"] = 26001
+    validate_registration_fees(fees_df)
+    assert get_state_registration_fee_dol_per_yr("ZZ", "BEV", 30_000, fees_df) == 0.0
+    assert get_state_registration_fee_dol_per_yr("ZZ", "BEV", 20_000, fees_df) == 200.0
+    assert get_state_registration_fee_dol_per_yr("ZZ", "BEV", 90_000, fees_df) == 2000.0
+
+
+def test_validate_reports_negative_total_where_credit_ends_inside_a_bracket(fees_df):
+    # A -300 credit is fine against the 1,500 base above 26,000 lb but would take
+    # the 200 base below zero if it reached down to 25,000 lb.
+    fees_df = fees_df.assign(fee_dol_per_yr=fees_df.fee_dol_per_yr.where(fees_df.index != 3, -300.0))
+    fees_df.loc[3, "min_gvwr_lb"] = 25000
+    with pytest.raises(ValueError, match="BEV base fee plus surcharge is negative at 25000 lb"):
+        validate_registration_fees(fees_df)
 
 
 def test_load_registration_fees_reads_and_caches(fees_df, tmp_path):

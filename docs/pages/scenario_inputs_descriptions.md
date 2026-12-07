@@ -717,7 +717,7 @@
             <td>registration_state</td>
             <td>Registration State</td>
             <td></td>
-            <td>Optional. Two-letter code of the state where the vehicle is registered (e.g. WA). When set and registration_fees_dol_per_yr is blank, the annual fee is the state's base fee for the registered weight (gvwr_kg + gvwr_credit_kg) plus its surcharge for the vehicle's powertrain from RegistrationFees.csv, plus the federal heavy vehicle use tax. The tax is waived in years with 5,000 miles or less of VMT. Leave blank for no registration fees.</td>
+            <td>Optional. Two-letter code of the state where the vehicle is registered (e.g. WA). When set and registration_fees_dol_per_yr is blank, the annual fee is the state's base fee for the registered weight (gvwr_kg + gvwr_credit_kg) plus its surcharge for the vehicle's powertrain from RegistrationFees.csv (negative where the state charges that powertrain less), plus the federal heavy vehicle use tax. The tax is waived in years with 5,000 miles or less of VMT. Leave blank for no registration fees.</td>
             <td>Conv, BEV, HEV, FCEV</td>
             <td>OperatingCosts: Registration Fees</td>
             <td>string</td>

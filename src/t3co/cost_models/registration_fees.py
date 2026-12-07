@@ -4,7 +4,8 @@ Annual registration fees by state, powertrain and gross vehicle weight.
 The annual fee for a vehicle registered in a state is the sum of:
 
 - the state's base registration fee for the vehicle's weight bracket,
-- the state's surcharge for alternative powertrains (EV, hydrogen, CNG), and
+- the state's surcharge for alternative powertrains (EV, hydrogen, CNG), which is
+  negative where the state charges that powertrain less than the base fee, and
 - the federal heavy vehicle use tax (HVUT, IRS Form 2290).
 
 State base fees and surcharges come from a fee table (``RegistrationFees.csv``),
@@ -112,10 +113,12 @@ def validate_registration_fees(registration_fees_df: pd.DataFrame) -> None:
     """
     Checks a registration fee table and raises one error listing every problem found.
 
-    Checks that every row has a known component and powertrain, a non-negative fee,
-    a source URL and an effective year; that each state's base fee brackets run from
-    8,501 lb up to an open-ended top bracket with no gaps or overlaps; and that
-    surcharge brackets for the same state and powertrain do not overlap.
+    Checks that every row has a known component and powertrain, a fee, a source URL
+    and an effective year; that base fees are non-negative; that each state's base fee
+    brackets run from 8,501 lb up to an open-ended top bracket with no gaps or overlaps;
+    and that surcharge brackets for the same state and powertrain do not overlap.
+    Surcharges may be negative (a credit for a powertrain the state charges less), but
+    base fee plus surcharge must not fall below zero at any weight.
 
     Args:
         registration_fees_df (pd.DataFrame): Fee table with REGISTRATION_FEES_COLUMNS.
@@ -140,8 +143,10 @@ def validate_registration_fees(registration_fees_df: pd.DataFrame) -> None:
             errors.append(f"{label}: base fees must use powertrain '{ALL_POWERTRAINS}'")
         elif row["component"] == SURCHARGE and row["powertrain"] not in POWERTRAIN_CODES:
             errors.append(f"{label}: powertrain must be one of {POWERTRAIN_CODES}")
-        if pd.isna(row["fee_dol_per_yr"]) or row["fee_dol_per_yr"] < 0:
-            errors.append(f"{label}: fee_dol_per_yr must be a non-negative number")
+        if pd.isna(row["fee_dol_per_yr"]):
+            errors.append(f"{label}: fee_dol_per_yr is required")
+        elif row["component"] == BASE and row["fee_dol_per_yr"] < 0:
+            errors.append(f"{label}: base fees must be non-negative")
         if pd.isna(row["min_gvwr_lb"]):
             errors.append(f"{label}: min_gvwr_lb is required")
         elif not pd.isna(row["max_gvwr_lb"]) and row["max_gvwr_lb"] < row["min_gvwr_lb"]:
@@ -175,6 +180,11 @@ def validate_registration_fees(registration_fees_df: pd.DataFrame) -> None:
                     powertrain_df.sort_values("min_gvwr_lb"), contiguous=False
                 )
             )
+            if not base_df.empty:
+                errors.extend(
+                    f"{state}: {powertrain} {problem}"
+                    for problem in _negative_total_problems(base_df, powertrain_df)
+                )
 
     if errors:
         raise ValueError(
@@ -199,6 +209,36 @@ def _bracket_problems(brackets_df: pd.DataFrame, contiguous: bool) -> List[str]:
                     f"leave a gap between {previous_max:g} and {row['min_gvwr_lb']:g} lb"
                 )
         previous_max = row["max_gvwr_lb"]
+    return problems
+
+
+def _negative_total_problems(
+    base_df: pd.DataFrame, surcharge_df: pd.DataFrame
+) -> List[str]:
+    """
+    Finds weights where a state's base fee plus one powertrain's surcharges is
+    below zero. The total only changes where a bracket starts or ends, so it is
+    checked at those weights.
+    """
+    surcharge_df = surcharge_df[surcharge_df["fee_dol_per_yr"].notna()]
+    if not (surcharge_df["fee_dol_per_yr"] < 0).any():
+        return []
+    weights = set(base_df["min_gvwr_lb"]) | set(surcharge_df["min_gvwr_lb"])
+    weights |= {w + 1 for w in surcharge_df["max_gvwr_lb"].dropna()}
+    problems = []
+    for weight in sorted(w for w in weights if w >= MIN_COVERED_GVWR_LB):
+        def fees_at(df):
+            in_bracket = (df["min_gvwr_lb"] <= weight) & (
+                df["max_gvwr_lb"].isna() | (weight <= df["max_gvwr_lb"])
+            )
+            return df.loc[in_bracket, "fee_dol_per_yr"]
+
+        base_fee = fees_at(base_df)
+        if base_fee.empty:
+            continue
+        total = base_fee.iloc[0] + fees_at(surcharge_df).sum()
+        if total < 0:
+            problems.append(f"base fee plus surcharge is negative at {weight:g} lb")
     return problems
 
 
@@ -231,7 +271,8 @@ def get_state_registration_fee_dol_per_yr(
     registration_fees_df: pd.DataFrame,
 ) -> float:
     """
-    Looks up a state's annual base registration fee plus its powertrain surcharge.
+    Looks up a state's annual base registration fee plus its powertrain surcharge,
+    which is negative where the state charges that powertrain less.
 
     Args:
         state (str): Two-letter state code, e.g. 'CO'.
